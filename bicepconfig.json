@@ -1,0 +1,31 @@
+{
+  "analyzers": {
+    "core": {
+      "enabled": true,
+      "verbose": false,
+      "rules": {
+        "simplify-json-null": { "level": "error" },
+        "protect-commandtoexecute-secrets": { "level": "error" },
+        "outputs-should-not-contain-secrets": { "level": "error" },
+        "secure-parameter-default": { "level": "error" },
+        "adminusername-should-not-be-literal": { "level": "error" },
+        "prefer-interpolation": { "level": "error" },
+        "no-hardcoded-env-urls": { "level": "error" },
+        "use-recent-api-versions": { "level": "warning" },
+        "use-stable-resource-identifiers": { "level": "warning" },
+        "use-resource-id-functions": { "level": "warning" },
+        "no-unused-params": { "level": "warning" },
+        "no-unused-vars": { "level": "warning" },
+        "no-hardcoded-location": { "level": "warning" },
+        "no-loc-expr-outside-params": { "level": "warning" },
+        "secure-secrets-in-params": { "level": "error" },
+        "explicit-values-for-loc-params": { "level": "warning" },
+        "max-outputs": { "level": "warning" },
+        "max-params": { "level": "warning" },
+        "max-resources": { "level": "warning" },
+        "max-variables": { "level": "warning" }
+      }
+    }
+  },
+  "experimentalFeaturesEnabled": {}
+}

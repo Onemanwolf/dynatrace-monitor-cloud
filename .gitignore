@@ -1,0 +1,51 @@
+# Compiled Bicep ARM output — az bicep build produces <basename>.json next to <basename>.bicep
+/main.json
+/oneagent/main.json
+/oneagent/modules/*.json
+/vm/main.json
+/vm/modules/*.json
+/activegate/main.json
+/activegate/modules/*.json
+/jumpbox/main.json
+/jumpbox/modules/*.json
+/poc/main.json
+/poc/scripts/*.json
+modules/*.json
+
+# Azure CLI
+.azure/
+# claude.ai 
+.claude/
+
+# Secrets / credentials — never commit
+*.env
+*.env.*
+!*.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+creds.json
+credentials.json
+
+# Bicep / Azure tooling caches
+.bicep/
+*.bicep.bak
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/settings.json
+
+# Python cache (local tooling, if any)
+__pycache__/
+*.pyc
+
+# Temp / local-only artifacts
+*.tmp
+*.log
+/artifacts/
