@@ -1,0 +1,78 @@
+name: Deploy Phase 0 — Jump box
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [dev, nonprod, prod]
+        default: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-jumpbox-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bicep
+        run: az bicep install && az bicep upgrade
+      - name: Build
+        run: |
+          az bicep build --file jumpbox/main.bicep
+          az bicep build-params --file jumpbox/parameters/${{ inputs.environment }}.bicepparam
+      - name: Lint (phase-specific + shared modules)
+        run: |
+          az bicep lint --file jumpbox/main.bicep
+          az bicep lint --file jumpbox/modules/runnerInstall.bicep
+          az bicep lint --file vm/modules/network.bicep
+          az bicep lint --file vm/modules/virtualMachine.bicep
+
+  mint-token:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Mint fresh runner registration token and stage in Key Vault
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_FOR_RUNNER_REG }}
+        run: |
+          set -euo pipefail
+          TOKEN=$(gh api -X POST \
+            repos/${{ github.repository }}/actions/runners/registration-token \
+            --jq .token)
+          az keyvault secret set \
+            --vault-name ${{ vars.KEY_VAULT_NAME }} \
+            --name github-runner-registration-token \
+            --value "$TOKEN" \
+            --output none
+          unset TOKEN
+
+  deploy:
+    needs: mint-token
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      phase: jumpbox
+      template: jumpbox/main.bicep
+      parameters: jumpbox/parameters/${{ inputs.environment }}.bicepparam
+      resource-group: ${{ vars.HUB_RESOURCE_GROUP }}
+      environment: ${{ inputs.environment }}
+      timeout-minutes: 30
+    secrets: inherit

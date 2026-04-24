@@ -1,0 +1,109 @@
+name: Reusable deploy
+
+# Shared implementation of: OIDC login -> what-if (captured as artifact) ->
+# arm-deploy -> step summary. Called by deploy-vm.yml, deploy-oneagent.yml,
+# deploy-activegate.yml (deploy job), deploy-jumpbox.yml (deploy job).
+#
+# Callers own:
+#   - lint job (per-phase files to lint)
+#   - concurrency: key (scoped per phase + environment)
+#   - workflow_dispatch / push triggers
+#   - any pre-deploy steps (e.g., jumpbox token minting)
+#   - any post-deploy steps (e.g., activegate self-hosted validation)
+
+on:
+  workflow_call:
+    inputs:
+      phase:
+        description: 'Phase label (vm / oneagent / activegate / jumpbox) — used in deployment/artifact names'
+        required: true
+        type: string
+      template:
+        description: 'Bicep template file path'
+        required: true
+        type: string
+      parameters:
+        description: 'Bicep parameter file path'
+        required: true
+        type: string
+      resource-group:
+        description: 'Target resource group name'
+        required: true
+        type: string
+      environment:
+        description: 'GitHub environment (dev / nonprod / prod) — gates approval for prod'
+        required: true
+        type: string
+      timeout-minutes:
+        description: 'Job timeout in minutes'
+        required: false
+        type: number
+        default: 30
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set deployment name
+        run: echo "DEPLOYMENT_NAME=${{ inputs.phase }}-${{ inputs.environment }}-${{ github.run_id }}" >> $GITHUB_ENV
+
+      - name: What-if preview
+        run: |
+          mkdir -p artifacts
+          az deployment group what-if \
+            --resource-group "${{ inputs.resource-group }}" \
+            --template-file "${{ inputs.template }}" \
+            --parameters "${{ inputs.parameters }}" \
+            --name "${DEPLOYMENT_NAME}-whatif" \
+            | tee "artifacts/what-if-${{ inputs.phase }}-${{ inputs.environment }}.txt"
+
+      - name: Upload what-if artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: what-if-${{ inputs.phase }}-${{ inputs.environment }}-${{ github.run_id }}
+          path: artifacts/what-if-${{ inputs.phase }}-${{ inputs.environment }}.txt
+          retention-days: 30
+
+      - name: Deploy
+        id: deploy
+        uses: azure/arm-deploy@v2
+        with:
+          scope: resourcegroup
+          resourceGroupName: ${{ inputs.resource-group }}
+          template: ${{ inputs.template }}
+          parameters: ${{ inputs.parameters }}
+          deploymentName: ${{ env.DEPLOYMENT_NAME }}
+          deploymentMode: Incremental
+          failOnStdErr: false
+
+      - name: Write step summary
+        if: always()
+        run: |
+          cat <<EOF >> $GITHUB_STEP_SUMMARY
+          ## ${{ inputs.phase }} deployment
+          | | |
+          |---|---|
+          | Environment | \`${{ inputs.environment }}\` |
+          | Resource group | \`${{ inputs.resource-group }}\` |
+          | Template | \`${{ inputs.template }}\` |
+          | Parameters | \`${{ inputs.parameters }}\` |
+          | Deployment | \`${{ env.DEPLOYMENT_NAME }}\` |
+          | Status | ${{ job.status }} |
+          | Run | [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |
+          EOF

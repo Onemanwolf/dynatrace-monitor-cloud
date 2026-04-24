@@ -1,0 +1,104 @@
+name: Deploy Phase 2 — Dynatrace ActiveGate
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [dev, nonprod, prod]
+        default: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-activegate-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bicep
+        run: az bicep install && az bicep upgrade
+      - name: Build
+        run: |
+          az bicep build --file activegate/main.bicep
+          az bicep build-params --file activegate/parameters/${{ inputs.environment }}.bicepparam
+      - name: Lint (phase-specific + shared modules)
+        run: |
+          az bicep lint --file activegate/main.bicep
+          az bicep lint --file activegate/modules/activeGateInstall.bicep
+          az bicep lint --file activegate/modules/kvSecretRoleAssignment.bicep
+          az bicep lint --file vm/modules/network.bicep
+          az bicep lint --file vm/modules/virtualMachine.bicep
+
+  deploy:
+    needs: lint
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      phase: activegate
+      template: activegate/main.bicep
+      parameters: activegate/parameters/${{ inputs.environment }}.bicepparam
+      resource-group: ${{ vars.HUB_RESOURCE_GROUP }}
+      environment: ${{ inputs.environment }}
+      timeout-minutes: 45
+    secrets: inherit
+
+  validate:
+    needs: deploy
+    runs-on: [self-hosted, linux, azure-hub]
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Check AG service state
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          RESULTS=artifacts/ag-health-${{ inputs.environment }}.txt
+          : > "$RESULTS"
+          az vm list \
+            -g "${{ vars.HUB_RESOURCE_GROUP }}" \
+            --query "[?tags.component=='dynatrace-activegate'].name" \
+            -o tsv \
+          | while read -r vm; do
+              echo "==> $vm" | tee -a "$RESULTS"
+              az vm run-command invoke \
+                -g "${{ vars.HUB_RESOURCE_GROUP }}" \
+                -n "$vm" \
+                --command-id RunShellScript \
+                --scripts 'systemctl is-active dynatracegateway && systemctl is-active dynatraceautoupdater' \
+                --query 'value[0].message' -o tsv \
+              | tee -a "$RESULTS"
+            done
+
+      - name: Upload health-check artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ag-health-${{ inputs.environment }}-${{ github.run_id }}
+          path: artifacts/ag-health-${{ inputs.environment }}.txt
+          retention-days: 30
+
+      - name: Write step summary
+        if: always()
+        run: |
+          cat <<EOF >> $GITHUB_STEP_SUMMARY
+          ## Phase 2 — ActiveGate validation (self-hosted runner)
+          Status: ${{ job.status }}
+          See artifact \`ag-health-${{ inputs.environment }}-${{ github.run_id }}\` for per-VM output.
+          EOF

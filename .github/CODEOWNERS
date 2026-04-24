@@ -1,0 +1,31 @@
+# Repository ownership — replace @OWNER-* placeholders with real team handles
+# before enabling branch protection.
+# Syntax: https://docs.github.com/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+
+# Default
+*                               @OWNER-default
+
+# Observability plane — Dynatrace OneAgent + ActiveGate
+/oneagent/                      @OWNER-observability
+/activegate/                    @OWNER-observability
+
+# POC — single-RG learning / validation variant
+/poc/                           @OWNER-observability
+
+# Platform — VMs, networking, jumpbox / self-hosted runner
+/vm/                            @OWNER-platform
+/jumpbox/                       @OWNER-platform
+
+# Repo-wide config — platform team owns baseline settings
+/.editorconfig                  @OWNER-platform
+/bicepconfig.json               @OWNER-platform
+/.gitignore                     @OWNER-platform
+
+# CI/CD — workflow and pipeline changes require platform-team review
+/.github/                       @OWNER-platform
+/.github/workflows/             @OWNER-platform
+/.github/dependabot.yml         @OWNER-platform
+/.github/scripts/               @OWNER-platform
+
+# Documentation — security team reviews SECURITY.md, rest is open
+/.github/SECURITY.md            @OWNER-security

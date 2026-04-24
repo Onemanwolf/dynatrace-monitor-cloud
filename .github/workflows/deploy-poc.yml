@@ -1,0 +1,111 @@
+name: Deploy Dynatrace POC
+
+# Standalone POC workflow — does NOT call reusable-deploy.yml.
+# Light hardening: lint job + timeouts + concurrency + environment binding.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'poc/**'
+      - 'activegate/scripts/install-activegate.sh'
+      - '.github/workflows/deploy-poc.yml'
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-poc
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bicep
+        run: az bicep install && az bicep upgrade
+      - name: Build
+        run: |
+          az bicep build --file poc/main.bicep
+          az bicep build-params --file poc/main.bicepparam
+      - name: Lint (phase + shared install script reference)
+        run: az bicep lint --file poc/main.bicep
+
+  validate:
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: poc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: What-if preview
+        run: |
+          az deployment group what-if \
+            --resource-group "${{ vars.RG_POC }}" \
+            --template-file poc/main.bicep \
+            --parameters poc/main.bicepparam
+
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: poc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set deployment name
+        run: echo "DEPLOYMENT_NAME=dt-poc-${{ github.run_number }}" >> $GITHUB_ENV
+
+      - name: Deploy POC stack
+        run: |
+          az deployment group create \
+            --resource-group "${{ vars.RG_POC }}" \
+            --name "${DEPLOYMENT_NAME}" \
+            --template-file poc/main.bicep \
+            --parameters poc/main.bicepparam \
+            --output none
+
+      - name: Print outputs + verification pointers
+        if: always()
+        run: |
+          cat <<EOF >> $GITHUB_STEP_SUMMARY
+          ## POC deployed — \`${{ env.DEPLOYMENT_NAME }}\`
+          | | |
+          |---|---|
+          | Environment | \`poc\` |
+          | Resource group | \`${{ vars.RG_POC }}\` |
+          | Deployment | \`${{ env.DEPLOYMENT_NAME }}\` |
+          | Status | ${{ job.status }} |
+          | Run | [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) |
+
+          ### Verify in Dynatrace UI
+          1. **Deployment Status -> ActiveGates** : \`vm-activegate-poc\` with private IP + group \`poc-<region>\`.
+          2. **Hosts** : \`vm-workload-test-01\` with host group \`poc-workloads\`, monitoring mode \`fullstack\`.
+          3. **Settings -> Network zones** : configured network zone listed.
+
+          ### End-to-end routing check
+          SSH to workload VM (via jumpbox) and run:
+          \`\`\`
+          sudo /opt/dynatrace/oneagent/agent/tools/oneagentctl --get-server
+          \`\`\`
+          Should return \`https://10.10.10.X:9999/e/<env-id>/api\` — confirms OneAgent routes through the AG.
+          EOF

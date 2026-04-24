@@ -1,0 +1,68 @@
+name: Deploy Phase 3 — Dynatrace OneAgent
+
+# CI/CD flow:
+#   - Push to main touching oneagent/ paths  -> auto-deploy to DEV
+#   - Manual workflow_dispatch               -> deploy to any env
+#                                               (prod gated by required reviewers
+#                                                on the 'prod' GitHub environment)
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [dev, nonprod, prod]
+        default: dev
+  push:
+    branches: [main]
+    paths:
+      - 'oneagent/main.bicep'
+      - 'oneagent/modules/**'
+      - 'oneagent/parameters/dev.bicepparam'
+      - '.github/workflows/deploy-oneagent.yml'
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-oneagent-${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bicep
+        run: az bicep install && az bicep upgrade
+      - name: Resolve target environment
+        id: env
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            echo "target=dev" >> $GITHUB_OUTPUT
+          else
+            echo "target=${{ inputs.environment }}" >> $GITHUB_OUTPUT
+          fi
+      - name: Build
+        run: |
+          az bicep build --file oneagent/main.bicep
+          az bicep build-params --file oneagent/parameters/${{ steps.env.outputs.target }}.bicepparam
+      - name: Lint
+        run: |
+          az bicep lint --file oneagent/main.bicep
+          az bicep lint --file oneagent/modules/dynatraceOneAgent.bicep
+
+  deploy:
+    needs: lint
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      phase: oneagent
+      template: oneagent/main.bicep
+      parameters: oneagent/parameters/${{ github.event_name == 'push' && 'dev' || inputs.environment }}.bicepparam
+      resource-group: ${{ vars.WORKLOAD_RESOURCE_GROUP }}
+      environment: ${{ github.event_name == 'push' && 'dev' || inputs.environment }}
+      timeout-minutes: 30
+    secrets: inherit

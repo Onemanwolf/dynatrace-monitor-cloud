@@ -1,0 +1,69 @@
+name: Validate Bicep
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/*.bicep'
+      - '**/*.bicepparam'
+      - 'bicepconfig.json'
+      - '.github/workflows/validate-bicep.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-bicep-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install / upgrade Bicep
+        run: az bicep install && az bicep upgrade
+
+      - name: Build all Bicep templates
+        run: |
+          set -e
+          for f in jumpbox/main.bicep vm/main.bicep activegate/main.bicep oneagent/main.bicep poc/main.bicep; do
+            echo "==> build $f"
+            az bicep build --file "$f"
+          done
+
+      - name: Build all bicepparam files (parse-only — KV secrets not resolved)
+        run: |
+          set -e
+          for phase in jumpbox vm activegate oneagent; do
+            for env in dev nonprod prod; do
+              f="$phase/parameters/$env.bicepparam"
+              echo "==> build-params $f"
+              az bicep build-params --file "$f"
+            done
+          done
+          echo "==> build-params poc/main.bicepparam"
+          az bicep build-params --file poc/main.bicepparam
+
+      - name: Run Bicep linter
+        run: |
+          set -e
+          for f in $(find . -name '*.bicep' -not -path './.*'); do
+            echo "==> lint $f"
+            az bicep lint --file "$f"
+          done
+
+      - name: Write step summary
+        if: always()
+        run: |
+          cat <<EOF >> $GITHUB_STEP_SUMMARY
+          ## Bicep validation
+          - Commit: \`${{ github.sha }}\`
+          - Templates built: 5 (4 phases + POC)
+          - Parameter files built: 13 (4 phases × 3 environments + 1 POC)
+          - Linter: ${{ job.status }}
+          EOF

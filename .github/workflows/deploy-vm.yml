@@ -1,0 +1,49 @@
+name: Deploy Phase 1 — Application VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [dev, nonprod, prod]
+        default: dev
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-vm-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bicep
+        run: az bicep install && az bicep upgrade
+      - name: Build
+        run: |
+          az bicep build --file vm/main.bicep
+          az bicep build-params --file vm/parameters/${{ inputs.environment }}.bicepparam
+      - name: Lint
+        run: |
+          az bicep lint --file vm/main.bicep
+          az bicep lint --file vm/modules/network.bicep
+          az bicep lint --file vm/modules/virtualMachine.bicep
+
+  deploy:
+    needs: lint
+    uses: ./.github/workflows/reusable-deploy.yml
+    with:
+      phase: vm
+      template: vm/main.bicep
+      parameters: vm/parameters/${{ inputs.environment }}.bicepparam
+      resource-group: ${{ vars.WORKLOAD_RESOURCE_GROUP }}
+      environment: ${{ inputs.environment }}
+      timeout-minutes: 30
+    secrets: inherit
